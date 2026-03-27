@@ -231,6 +231,9 @@ if [ "$(id -u)" -ne 0 ]; then
   # stream so openshell sandbox create can return once the container is ready.
   touch /var/log/nemoclaw/gateway.log 2>/dev/null || touch /tmp/gateway.log
   GATEWAY_LOG="$([ -w /var/log/nemoclaw/gateway.log ] && echo /var/log/nemoclaw/gateway.log || echo /tmp/gateway.log)"
+  if [ "$GATEWAY_LOG" = "/tmp/gateway.log" ]; then
+    echo "[SECURITY WARNING] /var/log/nemoclaw not writable — gateway log in /tmp (sandbox-writable, weaker isolation)" >&2
+  fi
   chmod 600 "$GATEWAY_LOG"
 
   # Separate log for auto-pair in non-root mode as well.
@@ -292,11 +295,17 @@ nohup gosu gateway "$OPENCLAW" gateway run >/var/log/nemoclaw/gateway.log 2>&1 &
 GATEWAY_PID=$!
 echo "[gateway] openclaw gateway launched as 'gateway' user (pid $GATEWAY_PID)"
 
-# Initialize the audit trail with a gateway_start event
-PYTHONPATH=/opt/nemoclaw-blueprint python3 -c "
+# Initialize the audit trail with a gateway_start event.
+# Fail-fast: if the initial audit event cannot be written, the gateway should
+# not start without its expected compliance trail.
+if ! PYTHONPATH=/opt/nemoclaw-blueprint python3 -c "
 from orchestrator.audit import append_event
 append_event('/var/log/nemoclaw/audit.jsonl', {'action': 'gateway_start', 'pid': $GATEWAY_PID})
-" 2>/dev/null || echo "[audit] warning: could not write initial audit event"
+" 2>/dev/null; then
+  echo "[SECURITY] Failed to write initial audit event — stopping gateway to preserve compliance guarantees" >&2
+  kill "$GATEWAY_PID" 2>/dev/null || true
+  exit 1
+fi
 
 start_auto_pair
 print_dashboard_urls
